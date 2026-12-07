@@ -40,7 +40,7 @@ const claim = () => update(s => {
   s.claims[i] = Date.now();
   return { i: Number(i) };
 });
-const pageUrl = i => `${PLACES[i][1]}?authuser=${ACCOUNT}&hl=ja`;
+const pageUrl = i => `${PLACES[i][1].replace('https://www.google.com', location.origin)}?authuser=${ACCOUNT}&hl=ja`;
 
 const saveButton = () => document.querySelector('button[data-value^="保存"]');
 const listItems = () => [...document.querySelectorAll('[role="menuitemradio"]')]
