@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "行ってみたい 一括保存",
+  "version": "1.1",
+  "content_scripts": [
+    {
+      "matches": ["https://www.google.com/maps*", "https://www.google.com/sorry/*"],
+      "js": ["places.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
