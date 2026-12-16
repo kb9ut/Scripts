@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.2.1
+// @version      2.3.0
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -197,7 +197,7 @@
     }
   }
   function sizeArticle(art) {
-    if (art.parentElement && art.parentElement.hasAttribute('data-href')) { sizeNewArticle(art); return; }
+    if (!art.matches(OLD_ART)) { sizeNewArticle(art); return; }  // 新版（data-href が後から付く場合も含む）
     for (const m of art.querySelectorAll(MEDIA_SEL)) {
       if (m.closest('[data-xt-root]') || m.closest(STOP_SEL)) continue;
       if (m.tagName === 'IMG' && m.closest(IMG_SKIP)) continue;   // 写真・動画・カードの中の画像は、それぞれの側で扱う
@@ -699,11 +699,18 @@
   const mo = new MutationObserver(records => {
     addStyle();
     const added = [];
-    for (const r of records) for (const n of r.addedNodes) added.push(n);
-    sizeMediaIn(added);
+    for (const r of records) {
+      if (r.type === 'childList') { for (const n of r.addedNodes) added.push(n); continue; }
+      // 新版は画像の縦横比（aspect-ratio / padding-bottom）を後から付けることがある。
+      // 付いたその場で（画面に描かれる前に）大きさを決めて、スクロール後に縮んでずれるのを防ぐ
+      const t = r.target;
+      if (r.attributeName === 'data-href') added.push(t);
+      else if (t.style && (t.style.aspectRatio || t.style.paddingBottom.includes('%')) && !t.closest('[data-xt-root]')) added.push(t);
+    }
+    if (added.length) sizeMediaIn(added);
     if (!scanTimer) scanTimer = setTimeout(scan, 200);
   });
-  mo.observe(document, { childList: true, subtree: true });   // ページの最初から見張る
+  mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'data-href'] });   // ページの最初から見張る
 
   let lastPath = location.pathname;
   function boot() {
