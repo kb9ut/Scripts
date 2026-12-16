@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.2.0
+// @version      2.2.1
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -43,7 +43,7 @@
   const MEDIA_SEL = '[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],' +
     '[data-testid="card.layoutLarge.media"],img[src*="pbs.twimg.com"]:not([src*="profile_images"]),video';
   const STOP_SEL = '[data-testid="tweetText"],[data-testid="User-Name"],[data-testid="reply"],' +
-    NEW_TEXT + ',[data-engagement-action],.x-avatar';
+    NEW_TEXT + ',[data-engagement-action]:not([data-engagement-action="media"]),.x-avatar';   // media は画像へのリンク
 
   const now = () => Date.now();
   // スクリプト自身が動かしたスクロールは「指の操作」と区別するため印を付ける
