@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.4.0
+// @version      2.4.1
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -198,6 +198,16 @@
     }
     return 0;
   }
+  // 箱の縦横比（中の最初の padding-bottom / aspect-ratio。複数枚の時は全体の枠が先に来る）から最大幅を決める。
+  // 値が変わらない時は書き換えない（書き換えると見張りが反応して、無限に繰り返すため）
+  function applyRoot(el) {
+    let ratio = ratioOf(el);
+    if (!ratio) for (const x of el.querySelectorAll('[style]')) if ((ratio = ratioOf(x))) break;
+    const mw = ratio > 0 ? `min(${CONFIG.mediaWidth}%, ${(CONFIG.mediaMaxHeight / ratio).toFixed(1)}px)` : `${CONFIG.mediaWidth}%`;
+    if (el.style.getPropertyValue('--xt-mw') !== mw) el.style.setProperty('--xt-mw', mw);
+    if (!el.hasAttribute('data-xt-ar')) el.setAttribute('data-xt-ar', '');
+    if (ratio > 0 && !el.hasAttribute('data-xt-root')) el.setAttribute('data-xt-root', '');   // 比率が分からない時は幅だけ縮め、後でもう一度試す
+  }
   function sizeNewArticle(art) {
     for (const m of art.querySelectorAll(NEW_MEDIA)) {
       if (m.closest('[data-xt-root]') || m.closest('.x-avatar,[data-post-avatar],' + NEW_TEXT)) continue;
@@ -207,13 +217,7 @@
       let el = m;
       while (el.parentElement && el.parentElement !== art && !hasStopOutside(el.parentElement, el)) el = el.parentElement;
       if (el === art || el.contains(art)) continue;
-      // 箱の縦横比（中の最初の padding-bottom / aspect-ratio。複数枚の時は全体の枠が先に来る）
-      let ratio = ratioOf(el);
-      if (!ratio) for (const x of el.querySelectorAll('[style]')) if ((ratio = ratioOf(x))) break;
-      const mw = ratio > 0 ? `min(${CONFIG.mediaWidth}%, ${(CONFIG.mediaMaxHeight / ratio).toFixed(1)}px)` : `${CONFIG.mediaWidth}%`;
-      el.style.setProperty('--xt-mw', mw);
-      el.setAttribute('data-xt-ar', '');
-      if (ratio > 0) el.setAttribute('data-xt-root', '');       // 比率が分からない時は幅だけ縮め、後でもう一度試す
+      applyRoot(el);
     }
   }
   function sizeArticle(art) {
@@ -320,7 +324,7 @@
   // 上部バーの下端（ここより下がタイムライン）。測るのは少し重いので、続けて呼ばれた時は前の値を使う
   let hbVal = 0, hbAt = 0;
   function headerBottom() {
-    if (now() - hbAt < 400) return hbVal;
+    if (now() - hbAt < 3000) return hbVal;                     // 上部バーの高さはめったに変わらないので3秒覚えておく
     hbVal = CONFIG.headerFallback;
     const x = Math.round(innerWidth * 0.85);
     for (let y = 0; y <= 260; y += 8) {
@@ -545,7 +549,10 @@
   }
   addEventListener('touchstart', () => {
     // 読み終えた直後に新着ボタン等をタップしても、直前に読んでいた位置が先に記録されるように
-    if (seqUser && !touchDown) saveUserPosition();
+    // ただし惰性で流れている最中に指を置いた（続けて弾いた）時は、画面の位置を測る重い処理をしない。
+    // スクロール中に測ると、スマホのFirefoxは描画が遅れて、描き終わっていない部分が一瞬見えるため
+    // （位置は、スクロールが止まった時に記録される）
+    if (seqUser && !touchDown && now() - lastScrollTs > 200) saveUserPosition();
     touchDown = true; touchSeen = now(); touchScrolled = false; newSeq = true;
     if (state === 'restoring') abort = true;                     // 探している最中に触ったら中止
   }, { passive: true, capture: true });
@@ -728,7 +735,8 @@
     if (busy()) { scanTimer = setTimeout(scan, 300); return; }
     scanTimer = 0;
     if (CONFIG.shrinkMedia) {                                    // 画像の枠が後から整えられた時のため、画面内をもう一度
-      for (const { art, r } of rendered()) if (r.bottom > -innerHeight && r.top < innerHeight * 2) sizeArticle(art);
+      // 位置は測らない（測ると画面の描き直しが起きる）。大きさが決まっていない投稿だけ調べ直す
+      for (const art of tweetArticles()) if (!art.querySelector('[data-xt-root]')) sizeArticle(art);
     }
     reMark();
     checkDisplaced(false);
@@ -742,7 +750,12 @@
       // 付いたその場で（画面に描かれる前に）大きさを決めて、スクロール後に縮んでずれるのを防ぐ
       const t = r.target;
       if (r.attributeName === 'data-href') added.push(t);
-      else if (t.style && (t.style.aspectRatio || t.style.paddingBottom.includes('%')) && !t.closest('[data-xt-root]')) added.push(t);
+      else if (t.style && (t.style.aspectRatio || t.style.paddingBottom.includes('%'))) {
+        // Xが枠を別の投稿に使い回した時は、縮める幅を新しい画像の縦横比で計算し直す
+        const root = t.closest('[data-xt-root]');
+        if (root) { if (!root.matches(OLD_ART + ' *')) applyRoot(root); }
+        else added.push(t);
+      }
     }
     if (added.length) sizeMediaIn(added);
     if (!scanTimer) scanTimer = setTimeout(scan, 200);
