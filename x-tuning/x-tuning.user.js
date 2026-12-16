@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.3.0
+// @version      2.3.1
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -169,7 +169,9 @@
   }
   // 新版：写真・動画・リンクカードの画像（<img>、背景画像、写真・動画へのリンクのどれかで見つける）
   const NEW_MEDIA = 'img[src*="pbs.twimg.com/"]:not([src*="profile_images"]),video,' +
-    '[style*="pbs.twimg.com/"]:not([style*="profile_images"]),a[href*="/photo/"],a[href*="/video/"]';
+    '[style*="pbs.twimg.com/"]:not([style*="profile_images"]),a[href*="/photo/"],a[href*="/video/"],' +
+    // 画像を読み込む前の、縦横比だけが決まった仮の枠（高速スクロール時はこれが先に表示される）
+    '[style*="aspect-ratio"],[style*="padding-bottom"]';
   // 高さ÷幅。padding-bottom: 56.25% または aspect-ratio: 16 / 9 の形
   function ratioOf(x) {
     const pb = x.style.paddingBottom.match(/([\d.]+)%/);
@@ -182,7 +184,9 @@
   }
   function sizeNewArticle(art) {
     for (const m of art.querySelectorAll(NEW_MEDIA)) {
-      if (m.closest('[data-xt-root]')) continue;
+      if (m.closest('[data-xt-root]') || m.closest('.x-avatar,[data-post-avatar],' + NEW_TEXT)) continue;
+      // 縦横比の枠は、本当に縦横比（% か aspect-ratio）が付いているものだけ
+      if (!/^(IMG|VIDEO|A)$/.test(m.tagName) && !m.style.backgroundImage && !(ratioOf(m) > 0)) continue;
       // 本文・名前（アイコン）・ボタン列を含まない、いちばん外側の箱まで広げる
       let el = m;
       while (el.parentElement && el.parentElement !== art && !hasStopOutside(el.parentElement, el)) el = el.parentElement;
