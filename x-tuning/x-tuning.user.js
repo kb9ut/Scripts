@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.1.0
+// @version      2.2.1
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -43,7 +43,7 @@
   const MEDIA_SEL = '[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],' +
     '[data-testid="card.layoutLarge.media"],img[src*="pbs.twimg.com"]:not([src*="profile_images"]),video';
   const STOP_SEL = '[data-testid="tweetText"],[data-testid="User-Name"],[data-testid="reply"],' +
-    NEW_TEXT + ',[data-engagement-action],.x-avatar';
+    NEW_TEXT + ',[data-engagement-action]:not([data-engagement-action="media"]),.x-avatar';   // media は画像へのリンク
 
   const now = () => Date.now();
   // スクリプト自身が動かしたスクロールは「指の操作」と区別するため印を付ける
@@ -76,6 +76,7 @@
     }
     /* 画像・動画：Xが表示する前に最終的な大きさを指定しておく（後から縮まないのでずれない） */
     [data-xt-ar] { max-width: var(--xt-mw) !important; }
+    a[data-xt-ar] { display: block !important; }
     [data-xt-fw] { width: var(--xt-w) !important; height: var(--xt-h) !important; }
     [data-xt-fm] { max-width: var(--xt-m) !important; }
     article[data-xt-mark] { box-shadow: inset 0 3px 0 #ff8c1a !important; }
@@ -166,7 +167,37 @@
       return;
     }
   }
+  // 新版：写真・動画・リンクカードの画像（<img>、背景画像、写真・動画へのリンクのどれかで見つける）
+  const NEW_MEDIA = 'img[src*="pbs.twimg.com/"]:not([src*="profile_images"]),video,' +
+    '[style*="pbs.twimg.com/"]:not([style*="profile_images"]),a[href*="/photo/"],a[href*="/video/"]';
+  // 高さ÷幅。padding-bottom: 56.25% または aspect-ratio: 16 / 9 の形
+  function ratioOf(x) {
+    const pb = x.style.paddingBottom.match(/([\d.]+)%/);
+    if (pb) return parseFloat(pb[1]) / 100;
+    if (x.style.aspectRatio) {
+      const ar = x.style.aspectRatio.split('/').map(parseFloat);
+      if (ar[0] > 0) return (ar.length > 1 && ar[1] > 0 ? ar[1] : 1) / ar[0];
+    }
+    return 0;
+  }
+  function sizeNewArticle(art) {
+    for (const m of art.querySelectorAll(NEW_MEDIA)) {
+      if (m.closest('[data-xt-root]')) continue;
+      // 本文・名前（アイコン）・ボタン列を含まない、いちばん外側の箱まで広げる
+      let el = m;
+      while (el.parentElement && el.parentElement !== art && !hasStopOutside(el.parentElement, el)) el = el.parentElement;
+      if (el === art || el.contains(art)) continue;
+      // 箱の縦横比（中の最初の padding-bottom / aspect-ratio。複数枚の時は全体の枠が先に来る）
+      let ratio = ratioOf(el);
+      if (!ratio) for (const x of el.querySelectorAll('[style]')) if ((ratio = ratioOf(x))) break;
+      const mw = ratio > 0 ? `min(${CONFIG.mediaWidth}%, ${(CONFIG.mediaMaxHeight / ratio).toFixed(1)}px)` : `${CONFIG.mediaWidth}%`;
+      el.style.setProperty('--xt-mw', mw);
+      el.setAttribute('data-xt-ar', '');
+      if (ratio > 0) el.setAttribute('data-xt-root', '');       // 比率が分からない時は幅だけ縮め、後でもう一度試す
+    }
+  }
   function sizeArticle(art) {
+    if (art.parentElement && art.parentElement.hasAttribute('data-href')) { sizeNewArticle(art); return; }
     for (const m of art.querySelectorAll(MEDIA_SEL)) {
       if (m.closest('[data-xt-root]') || m.closest(STOP_SEL)) continue;
       if (m.tagName === 'IMG' && m.closest(IMG_SKIP)) continue;   // 写真・動画・カードの中の画像は、それぞれの側で扱う
@@ -561,6 +592,7 @@
       btn.textContent = '🔖';
       btn.setAttribute('aria-label', '前回の続きへ');
       btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); restore(true); });
+      btn.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); showDiag(); });   // 長押し
       document.body.appendChild(btn);
     }
     if (!toastEl || !toastEl.isConnected) {
@@ -580,6 +612,44 @@
     toastEl.textContent = text;
     toastEl.classList.add('xt-on');
     if (ms > 0) toastTimer = setTimeout(() => toastEl.classList.remove('xt-on'), ms);
+  }
+
+  /* ---------- 診断（🔖を長押し）：画像付きの投稿の作りを、本文・名前を除いて表示する ---------- */
+  function outline(el, depth, out) {
+    if (out.length > 400 || depth > 30) return;
+    let line = '  '.repeat(depth) + el.tagName.toLowerCase();
+    const cls = (el.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean);
+    if (cls.length) line += '.' + cls.slice(0, 8).join('.') + (cls.length > 8 ? '…' : '');
+    for (const a of el.attributes) {
+      if (a.name === 'class') continue;
+      let v = a.value;
+      if (a.name === 'href' || a.name === 'data-href') v = v.replace(/^\/[^/]+\//, '/~/').replace(/\d{6,}/g, 'N');
+      else if (a.name === 'src') v = v.replace(/^(https:\/\/[^/]+\/[^/]+\/).*$/, '$1…');
+      else if (a.name === 'style') v = v.replace(/url\([^)]*\)/g, 'url(…)');
+      else if (!/^(data-|role$|aria-selected$|type$|dir$|style$)/.test(a.name)) continue;
+      line += ` ${a.name}="${v.slice(0, 80)}"`;
+    }
+    if (el.hasAttribute('data-xt-ar')) line += '  ◀縮小' + (el.hasAttribute('data-xt-root') ? '' : '(比率不明)');
+    out.push(line);
+    for (const c of el.children) if (!/^(svg|path|use|g)$/i.test(c.tagName)) outline(c, depth + 1, out);
+  }
+  function showDiag() {
+    const arts = rendered().map(x => x.art).filter(a => a.querySelector(NEW_MEDIA + ',' + MEDIA_SEL));
+    const a = arts.find(x => x.getBoundingClientRect().bottom > 0) || arts[0];
+    const out = [`x-tuning ${typeof GM_info !== 'undefined' ? GM_info.script.version : ''} ${innerWidth}x${innerHeight} 投稿${tweetArticles().length}件`];
+    if (a) outline(a.parentElement || a, 0, out); else out.push('画像付きの投稿が見つかりません');
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;inset:5vh 4vw;z-index:2147483002;background:#fff;color:#000;display:flex;flex-direction:column;padding:8px;border-radius:8px;box-shadow:0 4px 20px #0008';
+    const ta = document.createElement('textarea');
+    ta.readOnly = true; ta.value = out.join('\n');
+    ta.style.cssText = 'flex:1;font:10px/1.3 monospace;white-space:pre;';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;margin-top:8px';
+    const mk = (t, f) => { const b = document.createElement('button'); b.textContent = t; b.style.cssText = 'flex:1;padding:10px;font-size:15px'; b.onclick = f; row.appendChild(b); };
+    mk('コピー', () => { ta.select(); try { navigator.clipboard.writeText(ta.value).then(() => toast('コピーしました', 1500), () => document.execCommand('copy')); } catch (e) { document.execCommand('copy'); } });
+    mk('閉じる', () => box.remove());
+    box.append(ta, row);
+    document.body.appendChild(box);
   }
 
   /* ---------- 5. 起動・ページ移動 ---------- */
@@ -620,6 +690,9 @@
   function scan() {
     if (busy()) { scanTimer = setTimeout(scan, 300); return; }
     scanTimer = 0;
+    if (CONFIG.shrinkMedia) {                                    // 画像の枠が後から整えられた時のため、画面内をもう一度
+      for (const { art, r } of rendered()) if (r.bottom > -innerHeight && r.top < innerHeight * 2) sizeArticle(art);
+    }
     reMark();
     checkDisplaced(false);
   }
