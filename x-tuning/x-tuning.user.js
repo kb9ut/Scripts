@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.0.2
+// @version      2.1.0
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -33,11 +33,17 @@
   /* ===================================================================== */
 
   const KEY = 'xTuning.bookmark.v1';
-  const ART = 'article[data-testid="tweet"]';
+  // Xは2026年末から新しい画面（新版）に切り替わっている。旧版・新版どちらでも動くよう両方の形を扱う
+  //  旧版：<article data-testid="tweet">
+  //  新版：<div data-href="/ユーザー名/status/ID"><article>…（引用ツイートの中の article は除く）
+  const ART = 'article[data-testid="tweet"], [data-href*="/status/"] > article';
+  const OLD_ART = 'article[data-testid="tweet"]';
+  const NEW_TEXT = 'div[dir="auto"][class~="whitespace-pre-wrap"]';   // 新版の本文
   // 写真・動画・リンクカードの画像部分、記事カードの表紙など
   const MEDIA_SEL = '[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],' +
-    '[data-testid="card.layoutLarge.media"],img[src*="pbs.twimg.com"]:not([src*="profile_images"])';
-  const STOP_SEL = '[data-testid="tweetText"],[data-testid="User-Name"],[data-testid="reply"]';
+    '[data-testid="card.layoutLarge.media"],img[src*="pbs.twimg.com"]:not([src*="profile_images"]),video';
+  const STOP_SEL = '[data-testid="tweetText"],[data-testid="User-Name"],[data-testid="reply"],' +
+    NEW_TEXT + ',[data-engagement-action],.x-avatar';
 
   const now = () => Date.now();
   // スクリプト自身が動かしたスクロールは「指の操作」と区別するため印を付ける
@@ -49,15 +55,22 @@
 
   /* ---------- 1. 見た目 ---------- */
   const css = `
-    ${ART} [data-testid="tweetText"],
-    ${ART} [data-testid="tweetText"] span,
-    ${ART} [data-testid="tweetText"] a {
+    ${OLD_ART} [data-testid="tweetText"],
+    ${OLD_ART} [data-testid="tweetText"] span,
+    ${OLD_ART} [data-testid="tweetText"] a {
       font-size: ${CONFIG.textSize}px !important;
       line-height: 1.4 !important;
     }
-    ${ART} [data-testid="User-Name"] span,
-    ${ART} [data-testid="User-Name"] a,
-    ${ART} [data-testid="User-Name"] time {
+    /* 新版：ツイート内の文字全体の倍率（名前・日時も含む）と、本文の大きさ */
+    [data-href*="/status/"] > article { --x-font-scale: ${(CONFIG.nameSize / 15).toFixed(3)}; }
+    [data-href*="/status/"] > article ${NEW_TEXT},
+    [data-href*="/status/"] > article ${NEW_TEXT} :is(span, a) {
+      font-size: ${CONFIG.textSize}px !important;
+      line-height: 1.4 !important;
+    }
+    ${OLD_ART} [data-testid="User-Name"] span,
+    ${OLD_ART} [data-testid="User-Name"] a,
+    ${OLD_ART} [data-testid="User-Name"] time {
       font-size: ${CONFIG.nameSize}px !important;
       line-height: 1.3 !important;
     }
@@ -65,7 +78,7 @@
     [data-xt-ar] { max-width: var(--xt-mw) !important; }
     [data-xt-fw] { width: var(--xt-w) !important; height: var(--xt-h) !important; }
     [data-xt-fm] { max-width: var(--xt-m) !important; }
-    ${ART}[data-xt-mark] { box-shadow: inset 0 3px 0 #ff8c1a !important; }
+    article[data-xt-mark] { box-shadow: inset 0 3px 0 #ff8c1a !important; }
     #xt-btn {
       position: fixed; right: ${CONFIG.buttonRight}px; bottom: ${CONFIG.buttonBottom}px; z-index: 2147483000;
       width: ${CONFIG.buttonSize}px; height: ${CONFIG.buttonSize}px; padding: 0; border: none;
@@ -90,11 +103,16 @@
     #xt-cover.xt-on { display: block; }
   `;
 
-  function addStyle() {
+  let styled = false;
+  function addStyle() {                                          // ページの骨組みがまだ無い時は、できた時にもう一度
+    if (styled) return;
+    const root = document.head || document.documentElement;
+    if (!root) return;
     const s = document.createElement('style');
     s.id = 'xt-style';
     s.textContent = css;
-    (document.head || document.documentElement).appendChild(s);
+    root.appendChild(s);
+    styled = true;
   }
 
   // 画像・動画を包む一番外側の箱（本文・名前・ボタン列を含まない範囲）。
@@ -134,9 +152,13 @@
       return;
     }
     for (const x of styled) {                                    // 縦横比の箱（2枚組などは calc(55.5% - 2px) の形）
+      let ratio = 0;                                             // 高さ÷幅
       const pb = x.style.paddingBottom.match(/([\d.]+)%/);
-      if (!pb) continue;
-      const ratio = parseFloat(pb[1]) / 100;
+      if (pb) ratio = parseFloat(pb[1]) / 100;
+      else if (x.style.aspectRatio) {                            // 新版は aspect-ratio: 16 / 9 の形
+        const ar = x.style.aspectRatio.split('/').map(parseFloat);
+        if (ar[0] > 0) ratio = (ar.length > 1 && ar[1] > 0 ? ar[1] : 1) / ar[0];
+      }
       if (!(ratio > 0)) continue;
       root.style.setProperty('--xt-mw', `min(${CONFIG.mediaWidth}%, ${(CONFIG.mediaMaxHeight / ratio).toFixed(1)}px)`);
       root.setAttribute('data-xt-root', '');
@@ -161,15 +183,46 @@
     for (const n of nodes) {
       if (n.nodeType !== 1) continue;
       const a = n.closest('article');
-      if (a) arts.add(a);
-      else for (const x of n.querySelectorAll('article')) arts.add(x);
+      if (a) arts.add(outerArticle(a));
+      else for (const x of n.querySelectorAll('article')) arts.add(outerArticle(x));
     }
     for (const a of arts) sizeArticle(a);
   }
 
   /* ---------- 2. しおり ---------- */
   // 投稿の識別情報。リポストは元ツイートのIDになるので、誰のリポストか（by）も持つ
+  // 引用ツイートの中の article ではなく、いちばん外側の article
+  function outerArticle(a) {
+    for (let p = a.parentElement && a.parentElement.closest('article'); p; p = p.parentElement && p.parentElement.closest('article')) a = p;
+    return a;
+  }
+  // タイムラインの1件分の article か（引用ツイートの中身は除く）
+  const isMainArticle = art => !art.parentElement.closest('article, [data-slot="embedded-tweet-frame"]');
+  function tweetArticles() {
+    return [...document.querySelectorAll(ART)].filter(isMainArticle);
+  }
+  const has = (el, sel) => { try { return !!el.querySelector(sel); } catch (e) { return false; } };
+  // 新版の広告（「広告」表示の横にプロフィールへのリンク、またはブーストのロケットアイコン）
+  function isAdNew(art) {
+    const body = art.querySelector(':scope > article') || art;
+    let d = null;
+    try { d = body.querySelector('a[href]:has(+ button use[href="#icon-more-dots-hor"])'); } catch (e) {}
+    if (d && /^\/[A-Za-z\d_]{1,20}$/.test(d.getAttribute('href') || '')) return true;
+    return has(body, ':scope > :is(span, button) [data-icon="icon-rocket"]');
+  }
   function info(art) {
+    const href = art.parentElement && art.parentElement.getAttribute('data-href');
+    if (href) {                                                  // 新版
+      const m = href.match(/^\/[A-Za-z\d_]{1,20}\/status\/(\d+)/);
+      if (!m || !isMainArticle(art) || isAdNew(art)) return null;
+      // リポストは、ツイートの上に「○○さんがリポスト」の行（リポストのアイコン付き）が付く
+      const first = art.children.length > 1 ? art.children[0] : null;
+      const icon = first && first.querySelector('[data-icon]');
+      const rt = !!icon && icon.closest('article') === art && icon.getAttribute('data-icon') === 'icon-repost-fill';
+      let by = '';
+      if (rt) { const l = first.querySelector('a[href]'); by = l ? l.getAttribute('href') : (first.textContent || '').trim(); }
+      return { id: m[1], rt, by };
+    }
     const t = art.querySelector('time');                       // 広告には時刻がない
     const a = t && t.closest('a[href*="/status/"]');
     const m = a && a.getAttribute('href').match(/\/status\/(\d+)/);
@@ -185,6 +238,13 @@
   const ordOf = k => k.ref || (k.rt ? null : k.id);
 
   function onFollowing() {
+    // 新版：ホームのタブに data-pinned-timeline="following" などが付いている
+    const tabs = document.querySelectorAll('[role="tab"][data-pinned-timeline]');
+    if (tabs.length) {
+      const f = document.querySelector('[role="tab"][data-pinned-timeline="following"]');
+      if (!f) return true;                                      // フォロー中のタブが無い＝おすすめを隠している等
+      return f.getAttribute('aria-selected') === 'true' || f.hasAttribute('data-active');
+    }
     const sel = document.querySelectorAll('[role="tab"][aria-selected="true"]');
     if (!sel.length) return true;                               // タブが無い＝おすすめを隠している
     for (const t of sel) if (/フォロー中|Following/.test(t.textContent || '')) return true;
@@ -199,7 +259,7 @@
     const x = Math.round(innerWidth * 0.85);
     for (let y = 0; y <= 260; y += 8) {
       const el = document.elementFromPoint(x, y);
-      if (el && el.closest('[data-testid="cellInnerDiv"], article')) { hbVal = y; break; }
+      if (el && el.closest('[data-testid="cellInnerDiv"], li[data-index], [data-href], article')) { hbVal = y; break; }
     }
     hbAt = now();
     return hbVal;
@@ -207,7 +267,7 @@
 
   function rendered() {
     const list = [];
-    for (const art of document.querySelectorAll(ART)) {
+    for (const art of tweetArticles()) {
       const r = art.getBoundingClientRect();
       if (r.height > 0) list.push({ art, r });
     }
@@ -238,7 +298,7 @@
     if (!k) return null;
     if (typeof k === 'string') k = { id: k };
     let loose = null;
-    for (const art of document.querySelectorAll(ART)) {
+    for (const art of tweetArticles()) {
       const i = info(art);
       if (!i || i.id !== k.id) continue;
       if (k.rt) { if (i.rt && (!k.by || i.by === k.by)) return art; }   // リポストは「誰の」まで一致させる
@@ -302,11 +362,11 @@
 
   function setMark(k) {
     markKey = k;
-    document.querySelectorAll(ART + '[data-xt-mark]').forEach(a => a.removeAttribute('data-xt-mark'));
+    document.querySelectorAll('article[data-xt-mark]').forEach(a => a.removeAttribute('data-xt-mark'));
     reMark();
   }
   function reMark() {
-    if (!markKey || document.querySelector(ART + '[data-xt-mark]')) return;
+    if (!markKey || document.querySelector('article[data-xt-mark]')) return;
     const a = findArticle(markKey);
     if (a && !a.hasAttribute('data-xt-mark')) a.setAttribute('data-xt-mark', '');
   }
@@ -350,7 +410,7 @@
     }
     state = 'restoring';
     abort = false;
-    let msg = '', target = null;
+    let msg = '', target = null, blind = 0;
     const HIT = '前回の続きです（オレンジ線より上が新着）';
     try {
       for (let step = 0; ; step++) {
@@ -360,6 +420,9 @@
         if (step === 1) cover(true);                             // 探している間の画面の動きを隠す
         const hit = findArticle(bm);
         if (hit) { target = { art: hit, key: bm }; msg = HIT; break; }
+        // 投稿を1件も見分けられない（Xの画面の作りが変わった等）→ 遡り続けないで止める
+        if (rendered().some(x => info(x.art))) blind = 0;
+        else if (++blind >= 5) { msg = '投稿を見つけられません（Xの画面の作りが変わったかもしれません）'; break; }
         const ord = ordOf(bm);
         if (passed(ord)) {
           // 行き過ぎた：半画面ずつ戻って細かく探す。しおりより新しい投稿が画面上端に来たら打ち切り
@@ -474,7 +537,7 @@
       return;
     }
     // しおりの投稿ごと描き直された（更新で大量に差し込まれた等）→ 探し直す
-    if (document.querySelectorAll(ART).length >= 5) { anchorTop = null; restore(false); }
+    if (tweetArticles().length >= 5) { anchorTop = null; restore(false); }
   }
 
   /* ---------- 4. ボタン・通知 ---------- */
@@ -561,15 +624,17 @@
     checkDisplaced(false);
   }
   const mo = new MutationObserver(records => {
+    addStyle();
     const added = [];
     for (const r of records) for (const n of r.addedNodes) added.push(n);
     sizeMediaIn(added);
     if (!scanTimer) scanTimer = setTimeout(scan, 200);
   });
-  mo.observe(document.documentElement, { childList: true, subtree: true });   // ページの最初から見張る
+  mo.observe(document, { childList: true, subtree: true });   // ページの最初から見張る
 
   let lastPath = location.pathname;
   function boot() {
+    addStyle();
     updateBtn();
     if (document.body) sizeMediaIn([document.body]);
     if (isHome()) onEnterHome(true);
