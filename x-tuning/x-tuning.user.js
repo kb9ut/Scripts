@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.3.1
+// @version      2.4.0
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -28,7 +28,8 @@
     shrinkMedia: true,   // false にすると画像・動画を縮めない
     autoRestore: true,   // ホームを開いた時／勝手に最新へ飛んだ時に、しおり位置へ戻す
     maxSearchSteps: 120, // しおりを探して下へ遡る最大回数（1回≒画面2.5枚分）
-    headerFallback: 110  // 上部バーの高さが測れない時に使う値 px
+    headerFallback: 110, // 上部バーの高さが測れない時に使う値 px
+    showAutoScroll: true // スクリプトが自分でスクロールした時に、画面左上に理由を小さく表示する（原因調べ用）
   };
   /* ===================================================================== */
 
@@ -50,6 +51,21 @@
   let selfScrollAt = 0;
   const scrollToY = y => { selfScrollAt = now(); window.scrollTo(0, y); };
   const scrollByY = dy => { selfScrollAt = now(); window.scrollBy(0, dy); };
+  // 原因調べ用：スクリプトが自分でスクロールした理由を左上に小さく出す
+  let autoTag = null, autoTimer = 0;
+  function autoNote(why) {
+    if (!CONFIG.showAutoScroll || !document.body) return;
+    if (!autoTag || !autoTag.isConnected) {
+      autoTag = document.createElement('div');
+      autoTag.style.cssText = 'position:fixed;left:4px;top:4px;z-index:2147483003;padding:2px 6px;border-radius:6px;' +
+        'background:#ff8c1a;color:#000;font:11px/1.3 sans-serif;pointer-events:none';
+      document.body.appendChild(autoTag);
+    }
+    autoTag.textContent = '🔖自動: ' + why;
+    autoTag.style.display = 'block';
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(() => { autoTag.style.display = 'none'; }, 2500);
+  }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const isHome = () => location.pathname === '/home';
 
@@ -245,9 +261,22 @@
     if (d && /^\/[A-Za-z\d_]{1,20}$/.test(d.getAttribute('href') || '')) return true;
     return has(body, ':scope > :is(span, button) [data-icon="icon-rocket"]');
   }
+  // 新版の判定は重い（広告の判定など）ので、同じ投稿は覚えておく（中身が入れ替わったら判定し直す）
+  const infoCache = new WeakMap();
   function info(art) {
     const href = art.parentElement && art.parentElement.getAttribute('data-href');
-    if (href) {                                                  // 新版
+    if (href) {
+      const sig = href + '|' + art.children.length + '|' + art.childElementCount;
+      const c = infoCache.get(art);
+      if (c && c.sig === sig) return c.v;
+      const v = infoNew(art, href);
+      infoCache.set(art, { sig, v });
+      return v;
+    }
+    return infoOld(art);
+  }
+  function infoNew(art, href) {
+    {                                                            // 新版
       const m = href.match(/^\/[A-Za-z\d_]{1,20}\/status\/(\d+)/);
       if (!m || !isMainArticle(art) || isAdNew(art)) return null;
       // リポストは、ツイートの上に「○○さんがリポスト」の行（リポストのアイコン付き）が付く
@@ -258,6 +287,8 @@
       if (rt) { const l = first.querySelector('a[href]'); by = l ? l.getAttribute('href') : (first.textContent || '').trim(); }
       return { id: m[1], rt, by };
     }
+  }
+  function infoOld(art) {
     const t = art.querySelector('time');                       // 広告には時刻がない
     const a = t && t.closest('a[href*="/status/"]');
     const m = a && a.getAttribute('href').match(/\/status\/(\d+)/);
@@ -406,7 +437,8 @@
     if (a && !a.hasAttribute('data-xt-mark')) a.setAttribute('data-xt-mark', '');
   }
 
-  function landOn(art, k) {
+  function landOn(art, k, why) {
+    if (why) autoNote(why);
     suppressUntil = now() + 1500;
     scrollToY(Math.max(0, art.getBoundingClientRect().top + scrollY - headerBottom()));
     if (k) setMark(k);
@@ -414,7 +446,7 @@
       const a = (k && findArticle(k)) || (art.isConnected ? art : null);
       if (a) {
         const d = a.getBoundingClientRect().top - headerBottom();
-        if (Math.abs(d) > 12) { suppressUntil = now() + 1200; scrollByY(d); }
+        if (Math.abs(d) > 12) { suppressUntil = now() + 1200; if (why) autoNote(why + '(微調整)'); scrollByY(d); }
       }
       captureAnchor();
     }, 700);
@@ -551,7 +583,7 @@
     if (state !== 'tracking' || !isHome() || now() < suppressUntil) return;
     if (seqUser) { saveUserPosition(); return; }
     // 指を使っていないのに画面1枚以上上へ飛んだ＝Xが最新へ飛ばした（新着ボタン・ホームボタン等）
-    if (CONFIG.autoRestore && seqStartY - scrollY > innerHeight * 1.2) { restore(false); return; }
+    if (CONFIG.autoRestore && seqStartY - scrollY > innerHeight * 1.2) { autoNote(`最新へ飛んだ(${Math.round(seqStartY - scrollY)}px)`); restore(false); return; }
     checkDisplaced(true);
   }
 
@@ -560,7 +592,7 @@
   let lastCheck = 0;
   function checkDisplaced(force) {
     if (state !== 'tracking' || !CONFIG.autoRestore || !isHome() || now() < suppressUntil) return;
-    if (busy() || document.hidden || anchorTop === null) return;
+    if (busy() || document.hidden || anchorTop === null || !onFollowing()) return;
     if (lastUserScrollAt > anchorAt) { anchorTop = null; return; }  // 指で動かした後の位置はまだ記録前 → 何もしない
     if (!force && (now() - lastScrollTs < 450 || now() - lastCheck < 500)) return;
     lastCheck = now();
@@ -568,11 +600,12 @@
     if (!bm) return;
     const a = findArticle(bm);
     if (a) {
-      if (Math.abs(a.getBoundingClientRect().top - anchorTop) > innerHeight * 0.4) landOn(a, bm);
+      const moved = a.getBoundingClientRect().top - anchorTop;
+      if (Math.abs(moved) > innerHeight * 0.4) landOn(a, bm, `しおりがずれた(${Math.round(moved)}px)`);
       return;
     }
     // しおりの投稿ごと描き直された（更新で大量に差し込まれた等）→ 探し直す
-    if (tweetArticles().length >= 5) { anchorTop = null; restore(false); }
+    if (tweetArticles().length >= 5) { anchorTop = null; autoNote('しおりが消えた→探し直し'); restore(false); }
   }
 
   /* ---------- 4. ボタン・通知 ---------- */
