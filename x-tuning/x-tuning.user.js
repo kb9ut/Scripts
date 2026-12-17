@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.4.1
+// @version      2.5.0
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -70,6 +70,24 @@
   const isHome = () => location.pathname === '/home';
 
   /* ---------- 1. 見た目 ---------- */
+  // 新版の画像は、スクリプトが縮めるより先にXが高さを測ってスクロール位置を合わせるため、
+  // 縮めた時に画面が上下にずれる。そこで、追加された瞬間から「最終的な高さ」になるCSSを先に当てておく。
+  //  ・画像の枠の幅を mediaWidth% に、高さを mediaMaxHeight px までに抑える（はみ出た分は隠す）
+  //  ・最終的な高さ ＝ min(幅×縦横比, mediaMaxHeight) なので、この時点で高さはもう最終の値と同じ
+  //  ・その後スクリプトが縦横比から幅を細かく決める（変わるのは幅だけなので、縦にはずれない）
+  const NP = '[data-href*="/status/"] > article';
+  const PENDING = ':not([data-xt-root]):not([data-xt-root] *)';
+  const NEW_MEDIA_CSS = `
+    ${NP} [class~="empty:hidden"]${PENDING}:has([style*="aspect-ratio"], [style*="padding-bottom"]):not(:has([data-slot="embedded-tweet-frame"])) {
+      max-width: ${CONFIG.mediaWidth}% !important;
+    }
+    ${NP} [style*="aspect-ratio"]${PENDING} {
+      max-height: ${CONFIG.mediaMaxHeight}px !important;
+    }
+    ${NP} :has(> [style*="padding-bottom"][style*="%"])${PENDING} {
+      max-height: ${CONFIG.mediaMaxHeight}px !important; overflow: hidden !important;
+    }
+  `;
   const css = `
     ${OLD_ART} [data-testid="tweetText"],
     ${OLD_ART} [data-testid="tweetText"] span,
@@ -91,6 +109,7 @@
       line-height: 1.3 !important;
     }
     /* 画像・動画：Xが表示する前に最終的な大きさを指定しておく（後から縮まないのでずれない） */
+    ${CONFIG.shrinkMedia ? NEW_MEDIA_CSS : ''}
     [data-xt-ar] { max-width: var(--xt-mw) !important; }
     a[data-xt-ar] { display: block !important; }
     [data-xt-fw] { width: var(--xt-w) !important; height: var(--xt-h) !important; }
@@ -200,10 +219,13 @@
   }
   // 箱の縦横比（中の最初の padding-bottom / aspect-ratio。複数枚の時は全体の枠が先に来る）から最大幅を決める。
   // 値が変わらない時は書き換えない（書き換えると見張りが反応して、無限に繰り返すため）
+  // 複数枚の枠は calc(79.8% - 3.192px) のように px を引いてあるので、その分も入れて
+  // 枠の高さがちょうど mediaMaxHeight になる幅を出す（先に当てたCSSの高さとそろえ、縦にずれないように）
+  const offOf = x => { const m = x.style.paddingBottom.match(/%\s*-\s*([\d.]+)px/); return m ? parseFloat(m[1]) : 0; };
   function applyRoot(el) {
-    let ratio = ratioOf(el);
-    if (!ratio) for (const x of el.querySelectorAll('[style]')) if ((ratio = ratioOf(x))) break;
-    const mw = ratio > 0 ? `min(${CONFIG.mediaWidth}%, ${(CONFIG.mediaMaxHeight / ratio).toFixed(1)}px)` : `${CONFIG.mediaWidth}%`;
+    let ratio = ratioOf(el), off = ratio ? offOf(el) : 0;
+    if (!ratio) for (const x of el.querySelectorAll('[style]')) if ((ratio = ratioOf(x))) { off = offOf(x); break; }
+    const mw = ratio > 0 ? `min(${CONFIG.mediaWidth}%, ${((CONFIG.mediaMaxHeight + off) / ratio).toFixed(1)}px)` : `${CONFIG.mediaWidth}%`;
     if (el.style.getPropertyValue('--xt-mw') !== mw) el.style.setProperty('--xt-mw', mw);
     if (!el.hasAttribute('data-xt-ar')) el.setAttribute('data-xt-ar', '');
     if (ratio > 0 && !el.hasAttribute('data-xt-root')) el.setAttribute('data-xt-root', '');   // 比率が分からない時は幅だけ縮め、後でもう一度試す
