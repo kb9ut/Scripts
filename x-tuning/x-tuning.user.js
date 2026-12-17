@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.5.0
+// @version      2.7.0
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -27,7 +27,9 @@
     buttonBottom: 28,    // 🔖ボタンの下端からの距離 px（下にメニューバーがある表示なら90くらいに）
     shrinkMedia: true,   // false にすると画像・動画を縮めない
     autoRestore: true,   // ホームを開いた時／勝手に最新へ飛んだ時に、しおり位置へ戻す
-    maxSearchSteps: 120, // しおりを探して下へ遡る最大回数（1回≒画面2.5枚分）
+    maxSearchSteps: 120, // しおりを探して下へ遡る最大距離（画面2.5枚分×この数。120なら画面300枚分）
+    searchStep: 0.5,     // しおりを探す時に1回で進む量（画面何枚分か）。小さいほど確実、大きいほど速い（1以下に）
+    searchWait: 150,     // 1回進むごとに、Xが投稿を描いて高さを測るのを待つ時間 ms。大きいほど確実、小さいほど速い
     headerFallback: 110, // 上部バーの高さが測れない時に使う値 px
     showAutoScroll: true // スクリプトが自分でスクロールした時に、画面左上に理由を小さく表示する（原因調べ用）
   };
@@ -478,11 +480,24 @@
     }, 700);
   }
 
+  const STEP = Math.min(1, Math.max(0.2, CONFIG.searchStep || 0.5));   // 探す時に1回で進む量（画面何枚分か）
+  // 画面内に投稿が描かれるまで待つ（読み込みが遅い時に、描かれないまま先へ進まないように）
+  async function waitDrawn() {
+    for (let i = 0; i < 20; i++) {
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const vis = rendered().filter(x => x.r.bottom > 0 && x.r.top < innerHeight);
+      if (vis.length && vis.every(x => x.art.isConnected)) return;
+      await sleep(50);
+    }
+  }
   async function stepDown() {
     const de = document.scrollingElement || document.documentElement;
     const h0 = de.scrollHeight;
-    scrollByY(Math.round(innerHeight * 2.5));
-    await sleep(250);
+    // 上から少しずつ進め、すべての投稿をXに一度表示させる（飛ばすと、途中の投稿をXが高さを知らないままになり、
+    // その後しおりから上へ読み進めた時、上に現れるたびにXが位置を合わせ直して画面がガクッとずれるため）
+    scrollByY(Math.round(innerHeight * STEP));
+    await waitDrawn();                                           // 画面内の投稿が描かれるまで待つ
+    await sleep(Math.max(0, CONFIG.searchWait));                 // Xが高さを測り終えるのを待つ
     if (innerHeight + scrollY >= de.scrollHeight - 200) {       // 一番下：続きの読み込みを待つ
       for (let i = 0; i < 25; i++) {
         await sleep(200);
@@ -539,7 +554,7 @@
           msg = 'しおりの投稿が消えていたので、その近くに移動しました';
           break;
         }
-        if (step >= CONFIG.maxSearchSteps) { msg = 'しおりが遠すぎて見つかりませんでした'; break; }
+        if (step >= CONFIG.maxSearchSteps * 2.5 / STEP) { msg = 'しおりが遠すぎて見つかりませんでした'; break; }
         if (!(await stepDown())) { msg = 'これ以上さかのぼれず、見つかりませんでした'; break; }
       }
       if (target) landOn(target.art, target.key);
