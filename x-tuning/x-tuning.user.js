@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 見やすく＋しおり
 // @namespace    x-tuning-local
-// @version      2.5.0
+// @version      2.6.0
 // @description  文字・画像を小さく表示し、ホーム（フォロー中）の読んだ位置を覚えて古い順に読めるようにする
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -478,11 +478,15 @@
     }, 700);
   }
 
+  const STEP = 0.9;                                             // 探す時に1回で進む量（画面何枚分か）
   async function stepDown() {
     const de = document.scrollingElement || document.documentElement;
     const h0 = de.scrollHeight;
-    scrollByY(Math.round(innerHeight * 2.5));
-    await sleep(250);
+    // 1画面弱ずつ進める（飛ばすと、途中の投稿をXが一度も表示せず高さを知らないままになる。
+    // その後しおりから上へ読み進めた時、上に現れるたびにXが位置を合わせ直して画面がガクッとずれるため）
+    scrollByY(Math.round(innerHeight * STEP));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));   // Xが描いて高さを測るのを待つ
+    await sleep(60);
     if (innerHeight + scrollY >= de.scrollHeight - 200) {       // 一番下：続きの読み込みを待つ
       for (let i = 0; i < 25; i++) {
         await sleep(200);
@@ -539,7 +543,7 @@
           msg = 'しおりの投稿が消えていたので、その近くに移動しました';
           break;
         }
-        if (step >= CONFIG.maxSearchSteps) { msg = 'しおりが遠すぎて見つかりませんでした'; break; }
+        if (step >= CONFIG.maxSearchSteps * 2.5 / STEP) { msg = 'しおりが遠すぎて見つかりませんでした'; break; }
         if (!(await stepDown())) { msg = 'これ以上さかのぼれず、見つかりませんでした'; break; }
       }
       if (target) landOn(target.art, target.key);
