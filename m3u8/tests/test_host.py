@@ -45,10 +45,10 @@ seg2.image
 m = h.parse_media(MEDIA, BASE)
 assert m["duration"] == 9.5 and not m["live"]
 assert m["segments"] == [("https://cdn.example/v/seg1.image", 100), ("https://cdn.example/v/seg2.image", 200)]
-assert h.media_bytes(m, {}) == 300  # exact from BYTERANGE, no network
+assert h.media_bytes(m, {}, BASE) == 300  # exact from BYTERANGE, no network
 live = h.parse_media("#EXTM3U\n#EXTINF:6,\na.ts\n", BASE)
 assert live["live"] and live["segments"] == [("https://cdn.example/v/a.ts", None)]
-assert h.media_bytes({"segments": []}, {}) is None
+assert h.media_bytes({"segments": []}, {}, BASE) is None
 
 # total size from a ranged request, through a redirect; servers that ignore Range send Content-Length
 assert h.content_total("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n"
@@ -70,6 +70,21 @@ assert args[-7:] == ["-map", "0:p:1:v?", "-map", "0:p:1:a?", "-c", "copy", "/tmp
 assert args[args.index("-allowed_segment_extensions") + 1] == "ALL"
 assert args[args.index("-extension_picky") + 1] == "0"
 assert args.index("-extension_picky") < args.index("-i")  # demuxer options must precede the input
+
+# credentials stay on the server they were captured from
+SECRETS = {"Referer": "https://site/", "Cookie": "a=1; b=2", "authorization": "Bearer t"}
+assert h.headers_for("https://CDN.example/v/seg.ts", SECRETS, BASE) == SECRETS
+for other in ["https://other.example/seg.ts", "http://cdn.example/seg.ts", "https://cdn.example:8443/seg.ts",
+              "https://cdn.example.evil.example/seg.ts", "https://cdn.example@evil.example/seg.ts"]:
+    assert h.headers_for(other, SECRETS, BASE) == {"Referer": "https://site/"}, other
+assert "Cookie: a=1; b=2" not in h.curl_base("https://other.example/seg.ts", SECRETS, BASE)
+args = h.ffmpeg_args(BASE, SECRETS, 0, "/tmp/o.mp4")  # ffmpeg: cookies scoped by domain, no secrets in -headers
+assert args[args.index("-headers") + 1] == "Referer: https://site/\r\n"
+assert args[args.index("-cookies") + 1] == "a=1; path=/; domain=cdn.example\nb=2; path=/; domain=cdn.example"
+
+# a page title starting with "-" must reach AppleScript as text, not as an osascript option
+if sys.platform == "darwin":
+    assert h.osa(["return item 1 of argv"], "-e beep.mp4").stdout == "-e beep.mp4\n"
 
 # fake image header before MPEG-TS (no BYTERANGE to skip it) is stripped; real TS is untouched
 TS = (b"\x47" + b"\x00" * 187) * 3

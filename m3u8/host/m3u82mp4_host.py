@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 # Chrome starts hosts with a minimal PATH; Homebrew lives outside it.
 os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "")
@@ -17,6 +17,7 @@ CODEC_NAMES = {"avc1": "H.264", "avc3": "H.264", "h264": "H.264", "hvc1": "H.265
                "hevc": "H.265", "av01": "AV1", "av1": "AV1", "vp09": "VP9", "vp9": "VP9",
                "mp4a": "AAC", "aac": "AAC", "ac-3": "AC-3", "ac3": "AC-3", "ec-3": "E-AC-3",
                "eac3": "E-AC-3", "opus": "Opus", "mp3": "MP3", "flac": "FLAC"}
+SECRET_HEADERS = {"cookie", "authorization"}
 AUDIO_CODECS = {"AAC", "AC-3", "E-AC-3", "Opus", "MP3", "FLAC"}
 
 
@@ -103,15 +104,25 @@ def codecs_label(attr):
 
 # ---- network ----------------------------------------------------------------
 
-def curl_base(headers, timeout=20):
+# `origin` below is the playlist URL the browser sent `headers` to; playlists may point at other hosts.
+
+def headers_for(url, headers, origin):
+    """Credentials go only to the server they were captured from."""
+    a, b = urlsplit(url), urlsplit(origin)
+    if (a.scheme, a.netloc.lower()) == (b.scheme, b.netloc.lower()):
+        return headers
+    return {k: v for k, v in headers.items() if k.lower() not in SECRET_HEADERS}
+
+
+def curl_base(url, headers, origin, timeout=20):
     cmd = ["curl", "-sSfL", "--max-time", str(timeout), "--proto", "=http,https"]
-    for k, v in headers.items():
+    for k, v in headers_for(url, headers, origin).items():  # curl itself drops them on cross-host redirects
         cmd += ["-H", "%s: %s" % (k, v)]
     return cmd
 
 
-def fetch(url, headers):
-    r = subprocess.run(curl_base(headers) + [url], capture_output=True, text=True)
+def fetch(url, headers, origin):
+    r = subprocess.run(curl_base(url, headers, origin) + [url], capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError("プレイリスト取得失敗: " + r.stderr.strip())
     return r.stdout
@@ -132,21 +143,21 @@ def content_total(header_text):
     return total
 
 
-def remote_size(url, headers):
+def remote_size(url, headers, origin):
     # 1-byte range request; --max-filesize stops servers that ignore Range from sending the whole segment.
-    r = subprocess.run(curl_base(headers) + ["-r", "0-0", "--max-filesize", "1000", "-D", "-",
-                                             "-o", "/dev/null", url], capture_output=True, text=True)
+    r = subprocess.run(curl_base(url, headers, origin) + ["-r", "0-0", "--max-filesize", "1000", "-D", "-",
+                                                          "-o", "/dev/null", url], capture_output=True, text=True)
     return content_total(r.stdout) if r.returncode in (0, 63) else None
 
 
-def media_bytes(media, headers):
+def media_bytes(media, headers, origin):
     segs = media["segments"]
     if not segs:
         return None
     if all(n is not None for _, n in segs):
         return sum(n for _, n in segs)  # exact
     # shortcut: average of 3 sampled segments x count; off if segment sizes vary wildly.
-    sizes = [remote_size(u, headers) for u, _ in segs[::max(1, len(segs) // 3)][:3]]
+    sizes = [remote_size(u, headers, origin) for u, _ in segs[::max(1, len(segs) // 3)][:3]]
     return None if None in sizes else int(sum(sizes) / len(sizes) * len(segs))
 
 
@@ -170,10 +181,10 @@ def is_plain_ts(text):
             and "#EXT-X-MAP" not in text and "#EXT-X-BYTERANGE" not in text)
 
 
-def get_segment(url, headers, first_bytes=None):
+def get_segment(url, headers, origin, first_bytes=None):
     # Retries cover CDNs that cut a transfer short (curl exit 18) or stall (< 1 KB/s for 30 s).
-    cmd = curl_base(headers, timeout=300) + ["--retry", "5", "--retry-all-errors", "--retry-delay", "2",
-                                             "--speed-limit", "1024", "--speed-time", "30"]
+    cmd = curl_base(url, headers, origin, timeout=300) + ["--retry", "5", "--retry-all-errors", "--retry-delay", "2",
+                                                          "--speed-limit", "1024", "--speed-time", "30"]
     if first_bytes:
         cmd += ["-r", "0-%d" % (first_bytes - 1)]
     r = subprocess.run(cmd + [url], capture_output=True)
@@ -182,10 +193,10 @@ def get_segment(url, headers, first_bytes=None):
     return r.stdout
 
 
-def segment_streams(media, headers):
+def segment_streams(media, headers, origin):
     """Codec/height from the start of the first segment, read locally so a fake image header can't fool ffprobe."""
     try:
-        data = strip_prefix(get_segment(media["segments"][0][0], headers, first_bytes=2000000))
+        data = strip_prefix(get_segment(media["segments"][0][0], headers, origin, first_bytes=2000000))
         with tempfile.NamedTemporaryFile(suffix=".ts") as tmp:
             tmp.write(data)
             tmp.flush()
@@ -196,19 +207,23 @@ def segment_streams(media, headers):
         return []
 
 
-def input_opts(headers):
+def input_opts(headers, origin):
     # Sites disguise TS segments as e.g. ".image"; ffmpeg's extension checks reject them. Relaxing
     # them is safe only because protocol_whitelist already stops playlists from reaching local files.
-    # shortcut: headers (incl. Cookie) also go to segment hosts on other domains; switch to
-    # ffmpeg's domain-scoped -cookies if a site ever puts segments on an untrusted host.
-    return ["-protocol_whitelist", "http,https,tls,tcp,crypto,data",
-            "-allowed_segment_extensions", "ALL", "-extension_picky", "0",
-            "-headers", "".join("%s: %s\r\n" % (k, v) for k, v in headers.items())]
+    # ffmpeg sends -headers to every host, so cookies go through -cookies, which is scoped by domain.
+    # shortcut: Authorization has no scoped option and is dropped here; fetch the segments ourselves
+    # if a site needs it for fMP4 / encrypted / live streams.
+    cookies = [c.strip() for k, v in headers.items() if k.lower() == "cookie" for c in v.split(";") if c.strip()]
+    host = urlsplit(origin).hostname
+    return (["-protocol_whitelist", "http,https,tls,tcp,crypto,data",
+             "-allowed_segment_extensions", "ALL", "-extension_picky", "0",
+             "-headers", "".join("%s: %s\r\n" % (k, v) for k, v in headers.items() if k.lower() not in SECRET_HEADERS)]
+            + (["-cookies", "\n".join("%s; path=/; domain=%s" % (c, host) for c in cookies)] if cookies else []))
 
 
-def probe_streams(url, headers):
+def probe_streams(url, headers, origin):
     try:
-        r = subprocess.run(["ffprobe", "-v", "error"] + input_opts(headers)
+        r = subprocess.run(["ffprobe", "-v", "error"] + input_opts(headers, origin)
                            + ["-show_entries", "stream=codec_type,codec_name,height", "-of", "json", url],
                            capture_output=True, text=True, timeout=60)
         return json.loads(r.stdout or "{}").get("streams", [])
@@ -223,19 +238,19 @@ def probe(items):
         check_input(it.get("url"), it.get("headers") or {})
     known, cache = {}, {}  # playlist texts already fetched; parsed playlists with sizes
 
-    def media(url, headers):  # shared by variants; races only duplicate work
+    def media(url, headers, origin):  # shared by variants; races only duplicate work
         if url not in cache:
-            m = parse_media(known.get(url) or fetch(url, headers), url)
-            m["bytes"] = media_bytes(m, headers)
+            m = parse_media(known.get(url) or fetch(url, headers, origin), url)
+            m["bytes"] = media_bytes(m, headers, origin)
             cache[url] = m
         return cache[url]
 
     def variant_info(task):
-        v, audio_urls, headers = task
+        v, audio_urls, headers, origin = task
         info = {"index": v["index"], "bandwidth": v["bandwidth"], "height": v["height"],
                 "codecs": codecs_label(v["codecs"]), "bytes": None, "duration": None, "live": False}
         try:
-            parts = [media(v["url"], headers)] + [media(u, headers) for u in audio_urls]
+            parts = [media(v["url"], headers, origin)] + [media(u, headers, origin) for u in audio_urls]
         except RuntimeError:
             return info  # still downloadable; just no details
         sizes = [p["bytes"] for p in parts]
@@ -243,9 +258,9 @@ def probe(items):
                     bytes=None if None in sizes else sum(sizes))
         if info["height"] is None or not info["codecs"]:  # playlist didn't say; ask ffprobe
             with ThreadPoolExecutor(2) as p:  # own pool: blocking on the outer one could deadlock
-                found = sum(p.map(lambda m: segment_streams(m, headers), parts[:2]), [])
+                found = sum(p.map(lambda m: segment_streams(m, headers, origin), parts[:2]), [])
             # fMP4 segments need their init section, which only ffprobe's HLS reader fetches
-            found = found or sum((probe_streams(u, headers) for u in [v["url"]] + audio_urls[:1]), [])
+            found = found or sum((probe_streams(u, headers, origin) for u in [v["url"]] + audio_urls[:1]), [])
             streams = sorted(found, key=lambda s: s.get("codec_type") != "video")
             info["height"] = info["height"] or next((s.get("height") for s in streams if s.get("height")), None)
             info["codecs"] = info["codecs"] or " / ".join(dict.fromkeys(codec_name(s.get("codec_name", ""))
@@ -255,7 +270,7 @@ def probe(items):
     with ThreadPoolExecutor(8) as pool:
         def get_text(it):
             try:
-                return fetch(it["url"], it.get("headers") or {})
+                return fetch(it["url"], it.get("headers") or {}, it["url"])
             except RuntimeError as e:
                 return e
         texts = list(pool.map(get_text, items))
@@ -274,7 +289,7 @@ def probe(items):
                 variants = [{"index": 0, "url": it["url"], "bandwidth": 0, "height": None, "codecs": "", "audio": None}]
             entry = {"url": it["url"], "variants": []}
             entries.append(entry)
-            tasks += [(entry, (v, audio.get(v["audio"], []), it.get("headers") or {})) for v in variants]
+            tasks += [(entry, (v, audio.get(v["audio"], []), it.get("headers") or {}, it["url"])) for v in variants]
         for (entry, _), info in zip(tasks, pool.map(variant_info, [t for _, t in tasks])):
             entry["variants"].append(info)
     for e in entries:
@@ -286,7 +301,7 @@ def probe(items):
 
 def ffmpeg_args(url, headers, index, out):
     p = "0:p:%d" % int(index)
-    return (["ffmpeg", "-hide_banner", "-nostdin", "-y"] + input_opts(headers) + ["-i", url,
+    return (["ffmpeg", "-hide_banner", "-nostdin", "-y"] + input_opts(headers, url) + ["-i", url,
             "-map", p + ":v?", "-map", p + ":a?", "-c", "copy", out])
 
 
@@ -302,19 +317,19 @@ def mux_args(inputs, out):
 
 def tracks_for(url, headers, index):
     """(url, playlist text) of the chosen variant and its audio renditions."""
-    text = fetch(url, headers)
+    text = fetch(url, headers, url)
     variants, audio = parse_master(text, url)
     if not variants:
         return [(url, text)]
     v = variants[int(index)]
-    return [(u, fetch(u, headers)) for u in [v["url"]] + audio.get(v["audio"], [])]
+    return [(u, fetch(u, headers, url)) for u in [v["url"]] + audio.get(v["audio"], [])]
 
 
-def fetch_track(media, headers, path, label):
+def fetch_track(media, headers, origin, path, label):
     segs = media["segments"]
     with open(path, "wb") as f, ThreadPoolExecutor(4) as pool:
         for i in range(0, len(segs), 8):  # ordered batches keep memory bounded
-            for data in pool.map(lambda s: strip_prefix(get_segment(s[0], headers)), segs[i:i + 8]):
+            for data in pool.map(lambda s: strip_prefix(get_segment(s[0], headers, origin)), segs[i:i + 8]):
                 f.write(data)
             print("%s: %d/%d segments" % (label, min(i + 8, len(segs)), len(segs)), flush=True)
 
@@ -328,11 +343,11 @@ def human_size(n):
 
 
 def osa(lines, *args):
-    """Run AppleScript with values passed as argv, never spliced into the script."""
+    """Run AppleScript with values passed as argv, never spliced into the script (or, after --, read as options)."""
     cmd = ["osascript", "-e", "on run argv"]
     for line in lines:
         cmd += ["-e", line]
-    return subprocess.run(cmd + ["-e", "end run"] + list(args), capture_output=True, text=True)
+    return subprocess.run(cmd + ["-e", "end run", "--"] + list(args), capture_output=True, text=True)
 
 
 def notify(msg):
@@ -375,7 +390,7 @@ def run_download(job):
             print("mode: segment fetch", flush=True)
             for n, (u, text) in enumerate(tracks):
                 parts.append("%s.part%d.ts" % (out, n))
-                fetch_track(parse_media(text, u), headers, parts[-1], "track %d" % n)
+                fetch_track(parse_media(text, u), headers, url, parts[-1], "track %d" % n)
             rc = subprocess.call(mux_args(parts, out))
         else:  # fMP4 / encrypted / byte ranges / live: ffmpeg's HLS reader handles these
             print("mode: ffmpeg hls", flush=True)
