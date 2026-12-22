@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --btn: #0a64d8; --btn-fg: #fff; --err: #c62828; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1c1e; --fg: #f2f2f7; --muted: #a1a1a6; --line: #38383a; --btn: #3b8cf5; --err: #ff6b6b; }
+  }
+  body { margin: 0; padding: 12px; width: 320px; background: var(--bg); color: var(--fg); font: 13px/1.4 -apple-system, sans-serif; }
+  header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  h1 { font-size: 14px; margin: 0; }
+  #ver { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  #opts { background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; padding: 2px 4px; }
+  .item { border-top: 1px solid var(--line); padding: 8px 0; }
+  .name { font-weight: 600; word-break: break-all; }
+  .meta { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+  .item button { display: block; width: 100%; margin: 4px 0; padding: 6px 8px; border-radius: 6px; font: inherit; text-align: left; cursor: pointer; }
+  .main { border: 0; background: var(--btn); color: var(--btn-fg); padding: 9px 10px !important; font-weight: 600 !important; }
+  .alt { border: 1px solid var(--line); background: none; color: var(--fg); }
+  button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+  .msg { color: var(--muted); }
+  .err { color: var(--err); word-break: break-word; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>m3u82mp4<span id="ver"></span></h1>
+  <button id="opts" type="button" aria-label="設定を開く">⚙ 設定</button>
+</header>
+<div id="list" aria-live="polite"><p class="msg">読み込み中…</p></div>
+<script src="popup.js" type="module"></script>
+</body>
+</html>
