@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "m3u82mp4",
+  "version": "1.0.5",
+  "description": "ページ内の m3u8 を検知し、画質を選んで mp4 で保存します（ローカル ffmpeg 使用）",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt8k/xqQKlKGdSEnY0OZJIWAmh2ozxf/1AO/DqFA4TMSs4FR1sUJOJylyXxRSuEUvrryGlJLs4FQwq20L2dkDR6DJ3e+GMX3Ccvd03l7UIHNDb86pGseCqedBKPTNtbcr8F0G/IuiGtm7WLgpxz8qRkCgQapyhauAr/tFDd5zmhLBdkgXBtW6YR0FoyR0luZmfBYUKt7TlPtq1LyLJfAD1hALOS0SXyMBRTRz4fO2q4NRHJpFoYYtd+Am95w1X37xTw5pN9BzcolSbPL/wi+tI2I4yxPPjKts/FPrARUykLp1NsattoTngxR0GbNhDR4HjcGGhof7rS7VEx/+5wufdwIDAQAB",
+  "permissions": ["webRequest", "nativeMessaging", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "m3u82mp4" },
+  "options_ui": { "page": "options.html", "open_in_tab": false }
+}
